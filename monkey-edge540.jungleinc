@@ -1,0 +1,4 @@
+base.sourcePath = source
+
+# Dedicated build configuration: only the Edge 540 device profile is required.
+edge540.resourcePath = resources-launcher-35x35;resources-fit;$(edge540.resourcePath)

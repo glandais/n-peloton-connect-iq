@@ -4,13 +4,14 @@ using Toybox.Communications as Comm;
 using Toybox.PersistedContent as PC;
 using Toybox.Timer as Timer;
 using Toybox.System as System;
+using Toybox.Lang as Lang;
+using Toybox.Graphics as Gfx;
 
 class gimporterApp extends App.AppBase {
     var tracks;
     var trackToStart;
     var canLoadList;
     var status;
-    var bluetoothTimer;
     var mIntent;
     var exitTimer;
 
@@ -19,7 +20,6 @@ class gimporterApp extends App.AppBase {
         tracks = null;
         canLoadList = true;
         status = "";
-        bluetoothTimer = new Timer.Timer();
         exitTimer = new Timer.Timer();
         mIntent = null;
     }
@@ -32,6 +32,7 @@ class gimporterApp extends App.AppBase {
 
     // onStop() is called when your application is exiting
     function onStop(state) {
+        exitTimer.stop();
     }
 
     // Return the initial view of your application here
@@ -48,36 +49,22 @@ class gimporterApp extends App.AppBase {
     }
 
     function loadTrackList() {
+        if (!canLoadList) {
+            return;
+        }
+
         tracks = null;
         trackToStart = null;
         mIntent = null;
 
         var settings = System.getDeviceSettings();
 
-        if (! settings.phoneConnected) {
-            bluetoothTimer.stop();
-            status = Rez.Strings.WaitingForBluetooth;
-            bluetoothTimer.start(method(:loadTrackList), 1000, false);
+        if (!hasNetworkConnection(settings)) {
+            status = Rez.Strings.WaitingForNetwork;
             Ui.requestUpdate();
             return;
         }
 
-        if ((settings has :connectionInfo) && (settings.connectionInfo has :wifi) && (settings.connectionInfo[:wifi].state == CONNECTION_STATE_CONNECTED)) {
-            bluetoothTimer.stop();
-            status = Rez.Strings.SwitchOffWifi;
-            bluetoothTimer.start(method(:loadTrackList), 1000, false);
-            Ui.requestUpdate();
-            return;
-        }
-/*
-        if ((settings has :connectionInfo) || !(settings.connectionInfo has :bluetooth) || (settings.connectionInfo[:bluetooth].state != CONNECTION_STATE_CONNECTED)) {
-            bluetoothTimer.stop();
-            status = Rez.Strings.WaitingForBluetooth;
-            bluetoothTimer.start(method(:loadTrackList), 1000, false);
-            Ui.requestUpdate();
-            return;
-        }
-*/
         status = Rez.Strings.GettingTracklist;
         canLoadList = false;
         try {
@@ -89,14 +76,26 @@ class gimporterApp extends App.AppBase {
                 );
         } catch( ex ) {
             canLoadList = true;
-            status = ex.getErrorMessage();
+            status = Rez.Strings.ConnectionFailed;
+            System.println("Track list request failed: " + ex.toString());
+            Ui.requestUpdate();
         }
 
         Ui.requestUpdate();
 
     }
 
-    function onReceiveTracks(responseCode, data) {
+    function hasNetworkConnection(settings) {
+        if (settings.phoneConnected) {
+            return true;
+        }
+
+        return (settings has :connectionInfo) &&
+               (settings.connectionInfo has :wifi) &&
+               (settings.connectionInfo[:wifi].state == System.CONNECTION_STATE_CONNECTED);
+    }
+
+    function onReceiveTracks(responseCode as Lang.Number, data as Lang.Dictionary or Lang.String or PC.Iterator or Null) as Void {
         status = "";
         canLoadList = true;
 
@@ -121,19 +120,25 @@ class gimporterApp extends App.AppBase {
             return;
         }
 
-        tracks = data["tracks"];
+        var receivedTracks = data["tracks"];
 
-        if (tracks == null) {
+        if (receivedTracks == null) {
             System.println("tracks == null");
             status = Rez.Strings.NoTracks;
             Ui.requestUpdate();
             return;
         }
 
-        if (!(tracks instanceof Toybox.Lang.Array)) {
+        if (!(receivedTracks instanceof Toybox.Lang.Array)) {
             System.println("tracks != Array");
             status = Rez.Strings.NoTracks;
-            tracks = null;
+            Ui.requestUpdate();
+            return;
+        }
+
+        tracks = filterTracks(receivedTracks);
+        if (tracks.size() == 0) {
+            status = Rez.Strings.NoTracks;
             Ui.requestUpdate();
             return;
         }
@@ -143,9 +148,15 @@ class gimporterApp extends App.AppBase {
     }
 
     function loadTrackNum(index) {
+        if ((tracks == null) || (index < 0) || (index >= tracks.size())) {
+            status = Rez.Strings.NoTracks;
+            canLoadList = true;
+            Ui.requestUpdate();
+            return;
+        }
+
         System.println("loadTrack: " + tracks[index].toString());
 
-        // TODO: check hasKey
         var trackurl = tracks[index]["url"];
         trackToStart = tracks[index]["title"];
 
@@ -159,8 +170,38 @@ class gimporterApp extends App.AppBase {
             System.println("Downloading FIT");
             Comm.makeWebRequest(trackurl, {  }, {:method => Comm.HTTP_REQUEST_METHOD_GET,:responseType => Comm.HTTP_RESPONSE_CONTENT_TYPE_FIT}, method(:onReceiveTrack) );
         } catch( ex ) {
+            canLoadList = true;
             status = Rez.Strings.DownloadNotSupported;
+            System.println("Track download request failed: " + ex.toString());
+            Ui.requestUpdate();
         }
+    }
+
+    function filterTracks(receivedTracks) {
+        var validTracks = [];
+        for (var i = 0; i < receivedTracks.size(); i++) {
+            var track = receivedTracks[i];
+            if (!(track instanceof Lang.Dictionary) || !track.hasKey("title") || !track.hasKey("url")) {
+                System.println("Ignoring malformed track entry");
+                continue;
+            }
+
+            var title = track["title"];
+            var url = track["url"];
+            if (!(title instanceof Lang.String) || !(url instanceof Lang.String) || !isAllowedTrackUrl(url)) {
+                System.println("Ignoring invalid track entry");
+                continue;
+            }
+            validTracks.add(track);
+        }
+        return validTracks;
+    }
+
+    function isAllowedTrackUrl(url) {
+        if ((url.length() >= 25) && url.substring(0, 25).equals("https://www.n-peloton.fr/")) {
+            return true;
+        }
+        return (url.length() >= 21) && url.substring(0, 21).equals("https://n-peloton.fr/");
     }
 
     function doExitInto() {
@@ -177,18 +218,27 @@ class gimporterApp extends App.AppBase {
         }
     }
 
-    function onReceiveTrack(responseCode, downloads) {
+    function onReceiveTrack(responseCode as Lang.Number, downloads as Lang.Dictionary or Lang.String or PC.Iterator or Null) as Void {
         System.println("onReceiveTrack");
 
         if (responseCode != 200) {
             System.println("Code: " + responseCode);
             status = Rez.Strings.DownloadFailed;
+            canLoadList = true;
             Ui.requestUpdate();
             return;
         }
         else if (downloads == null) {
             System.println("downloads == null");
             status = Rez.Strings.DownloadFailed;
+            canLoadList = true;
+            Ui.requestUpdate();
+            return;
+        }
+        else if (!(downloads instanceof PC.Iterator)) {
+            System.println("downloads is not an iterator");
+            status = Rez.Strings.DownloadFailed;
+            canLoadList = true;
             Ui.requestUpdate();
             return;
         }
@@ -234,7 +284,7 @@ class gimporterApp extends App.AppBase {
 
             if ((ret == false) && (PC has :getAppTracks)) {
                 System.println("Searching in App tracks");
-                ret = searchCourse(PC.getTracks());
+                ret = searchCourse(PC.getAppTracks());
             }
             if ((ret == false) && (PC has :getTracks)) {
                 System.println("Searching in tracks");
@@ -258,9 +308,7 @@ class gimporterApp extends App.AppBase {
     function searchCourse(cit) {
         var course;
         var startcourse = null;
-        var startcoursename = null;
-        var sclen = 0;
-        var tlen = trackToStart.length();
+        var targetName = normalizeCourseName(trackToStart);
 
         // Search for the longest coursename matching ours
         while (cit != null) {
@@ -268,24 +316,12 @@ class gimporterApp extends App.AppBase {
             if (course == null) {
                 break;
             }
-            var coursename = course.getName();
-            var clen = coursename.length();
-
-            if ((clen > 11) && coursename.substring(clen-11, clen).equals("_course.fit")) {
-                coursename = coursename.substring(0, clen-11);
-                clen = clen - 11;
+            var courseName = normalizeCourseName(course.getName());
+            System.println("Checking if " + targetName + " == " + courseName);
+            if (targetName.equals(courseName)) {
+                startcourse = course;
+                break;
             }
-
-            // Shortened course names end with 60b2 on Fenix 5
-
-            System.println("Checking if " + trackToStart + " == " + coursename);
-
-            if ((clen > tlen) || (sclen > clen) || (!trackToStart.substring(0, clen).equals(coursename))) {
-                continue;
-            }
-            startcourse = course;
-            startcoursename = coursename;
-            sclen = clen;
         }
 
         if (startcourse != null) {
@@ -303,13 +339,25 @@ class gimporterApp extends App.AppBase {
         }
         return false;
     }
+
+    function normalizeCourseName(name) {
+        if (name == null) {
+            return "";
+        }
+        var normalized = name.toLower();
+        var length = normalized.length();
+        if ((length > 11) && normalized.substring(length - 11, length).equals("_course.fit")) {
+            normalized = normalized.substring(0, length - 11);
+        } else if ((length > 4) && (normalized.substring(length - 4, length).equals(".fit") || normalized.substring(length - 4, length).equals(".gpx"))) {
+            normalized = normalized.substring(0, length - 4);
+        }
+        return normalized;
+    }
 }
 
 
 
 class gimporterView extends Ui.View {
-    var st;
-    var ps;
     var app;
 
     function initialize() {
@@ -317,21 +365,31 @@ class gimporterView extends Ui.View {
         app = App.getApp();
     }
 
-    function onLayout(dc) {
-        setLayout(Rez.Layouts.MainLayout(dc));
-        st = findDrawableById("status");
-        ps = Ui.loadResource(Rez.Strings.PressStart);
-    }
-
     function onUpdate(dc) {
         var status = app.getStatus();
         if (status.equals("")) {
-            st.setText(ps);
-        } else {
-            st.setText(status);
+            status = Rez.Strings.PressStart;
         }
 
-        View.onUpdate(dc);
+        var width = dc.getWidth();
+        var height = dc.getHeight();
+        dc.setColor(Gfx.COLOR_WHITE, Gfx.COLOR_BLACK);
+        dc.clear();
+        dc.drawText(width / 2, 20, Gfx.FONT_XTINY, Rez.Strings.AppName, Gfx.TEXT_JUSTIFY_CENTER);
+        drawStatus(dc, width, height, status);
+        dc.drawText(width / 2, height - 25, Gfx.FONT_XTINY, Rez.Strings.AppVersion, Gfx.TEXT_JUSTIFY_CENTER);
+    }
+
+    function drawStatus(dc, width, height, status) {
+        var font = Gfx.FONT_MEDIUM;
+        var maxWidth = width - 20;
+        if (dc.getTextWidthInPixels(status, font) > maxWidth) {
+            font = Gfx.FONT_SMALL;
+        }
+        while ((status.length() > 3) && (dc.getTextWidthInPixels(status, font) > maxWidth)) {
+            status = status.substring(0, status.length() - 4) + "...";
+        }
+        dc.drawText(width / 2, height / 2, font, status, Gfx.TEXT_JUSTIFY_CENTER);
     }
 }
 
@@ -344,9 +402,6 @@ class gimporterDelegate extends Ui.BehaviorDelegate {
     }
 
     function onBack() {
-        app.canLoadList = true;
-        app.status = Rez.Strings.PressStart;
-        Ui.requestUpdate();
         return false;
     }
 

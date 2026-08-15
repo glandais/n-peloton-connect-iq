@@ -1,0 +1,3 @@
+project.manifest = manifest-modern.xml
+base.sourcePath = source
+base.resourcePath = resources-fit;resources-launcher-35x35;$(base.resourcePath)

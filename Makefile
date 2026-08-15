@@ -8,7 +8,15 @@ SIMULATOR = LD_LIBRARY_PATH="$(SDK_HOME)/bin" "$(SDK_HOME)/bin/connectiq"
 MONKEYC = "$(SDK_HOME)/bin/monkeyc"
 MONKEYDO = "$(SDK_HOME)/bin/monkeydo"
 
-.PHONY: build deploy buildall run package clean sim package-widget package-app
+# The Edge 540 build is self-contained, so it does not require legacy device
+# profiles referenced by the original multi-device project configuration.
+ifeq ($(DEVICE),edge540)
+JUNGLE_BASE = monkey-edge540.jungleinc
+else
+JUNGLE_BASE = monkey-base.jungleinc
+endif
+
+.PHONY: build deploy buildall run package clean sim package-widget package-app package-modern
 
 all: build
 
@@ -20,19 +28,19 @@ build: bin/$(APPNAME)-$(DEVICE).prg bin/$(APPNAME)-widget-$(DEVICE).prg
 
 bin/$(APPNAME)-$(DEVICE).prg: $(SOURCES) $(RESFILES) manifest-app.xml
 	$(MONKEYC) --warn --output bin/$(APPNAME)-$(DEVICE).prg \
-	-f 'monkey-base.jungleinc;monkey-app.jungleinc' \
+	-f '$(JUNGLE_BASE);monkey-app.jungleinc' \
 	-y $(PRIVATE_KEY) \
 	-d $(DEVICE)
 
 bin/$(APPNAME)-widget-$(DEVICE).prg: $(SOURCES) $(RESFILES) manifest-widget.xml
 	$(MONKEYC) --warn --output bin/$(APPNAME)-widget-$(DEVICE).prg \
-	-f 'monkey-base.jungleinc;monkey-widget.jungleinc' \
+	-f '$(JUNGLE_BASE);monkey-widget.jungleinc' \
 	-y $(PRIVATE_KEY) \
 	-d $(DEVICE)
 
 bin/$(APPNAME)-$(DEVICE)-test.prg: $(SOURCES) $(RESFILES)
 	$(MONKEYC) --warn --output bin/$(APPNAME)-$(DEVICE)-test.prg \
-	-f 'monkey-base.jungleinc;monkey-app.jungleinc' \
+	-f '$(JUNGLE_BASE);monkey-app.jungleinc' \
 	-y $(PRIVATE_KEY) \
 	--unit-test \
 	-d $(DEVICE)
@@ -77,4 +85,8 @@ package-app:
 
 package-widget: manifest-widget.xml
 	$(MONKEYC) --warn -e --output bin/$(APPNAME)-widget.iq -f 'monkey-base.jungleinc;monkey-widget.jungleinc' \
+	-y $(PRIVATE_KEY) -r
+
+package-modern:
+	$(MONKEYC) --warn -e --output bin/$(APPNAME)-modern.iq -f 'monkey-modern.jungleinc' \
 	-y $(PRIVATE_KEY) -r
